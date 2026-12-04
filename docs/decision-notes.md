@@ -1,6 +1,6 @@
 # Risk scoring decisions
 
-The scorer measures **financial capacity** and **willingness to take risk** separately. The lower profile governs the result so the allocation respects both. ESMA’s suitability framework informed that principle. The weights, bands, caps, and allocations are design choices for the take-home and would need calibration before production use. [ESMA Article 25](https://www.esma.europa.eu/publications-and-data/interactive-single-rulebook/mifid-ii/article-25-assessment-suitability-and)
+The scorer measures **financial capacity** and **willingness to take risk** separately. The lower profile governs the result so the allocation respects both. ESMA’s suitability framework informed that principle. The weights, bands, caps, and allocations are design choices for this assessment. [ESMA Article 25](https://www.esma.europa.eu/publications-and-data/interactive-single-rulebook/mifid-ii/article-25-assessment-suitability-and)
 
 ## How an answer becomes a profile
 

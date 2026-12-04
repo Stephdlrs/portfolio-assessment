@@ -1,5 +1,7 @@
 # Portfolio Assessment
 
+A take-home assessment that turns questionnaire answers into a risk profile and an illustrative ETF portfolio.
+
 ## Run with Docker
 
 Start Docker Desktop or Docker Engine with Docker Compose v2. On Windows, use Docker Desktop in Linux container mode. From the repository folder containing `compose.yaml`, run this in PowerShell or your terminal.
