@@ -8,7 +8,7 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 ASSESSMENT_QUESTION_MODEL = "gemini-3.5-flash-lite"
 
 DEBUG = os.environ.get("DJANGO_DEBUG") == "1"
-LOCAL_ASSESSMENT_HISTORY = os.environ.get("DJANGO_LOCAL_ASSESSMENT_HISTORY") == "1"
+LOCAL_ASSESSMENT_HISTORY = os.environ.get("DJANGO_LOCAL_ASSESSMENT_HISTORY", "1") == "1"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
 if DEBUG and not SECRET_KEY:
     SECRET_KEY = "django-insecure-portfolio-local-dev"
