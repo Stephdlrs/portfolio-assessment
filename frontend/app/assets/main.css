@@ -1,0 +1,54 @@
+@import '@fontsource-variable/dm-sans';
+@import 'tailwindcss';
+
+@theme {
+  --color-primary: #0047ab;
+  --color-primary-hover: #002d6b;
+  --color-primary-soft: #edf4fe;
+  --color-background: #f8f9fa;
+  --color-surface: #ffffff;
+  --color-foreground: #000000;
+  --color-muted: #686868;
+  --color-line: #dde2e8;
+  --color-control: #8a929d;
+  --color-error: #b91c1c;
+  --font-sans: 'DM Sans Variable', 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: Georgia, 'Times New Roman', serif;
+}
+
+@layer base {
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+
+  :where(a, button, input, select, summary, textarea):focus-visible {
+    @apply outline-2 outline-offset-3 outline-primary;
+  }
+}
+
+@layer components {
+  .button {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-transparent px-4 py-2.5 text-sm font-semibold transition-colors sm:px-5;
+  }
+
+  .field-control {
+    @apply min-h-11 w-full min-w-0 rounded-lg border border-control bg-surface px-3 py-2.5 text-foreground placeholder:text-muted aria-invalid:border-error;
+  }
+
+  .amount-input {
+    appearance: textfield;
+  }
+
+  .amount-input::-webkit-inner-spin-button,
+  .amount-input::-webkit-outer-spin-button {
+    appearance: none;
+  }
+
+  .disclosure {
+    list-style: none;
+  }
+
+  .disclosure::-webkit-details-marker {
+    display: none;
+  }
+}

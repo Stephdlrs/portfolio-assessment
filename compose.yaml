@@ -1,0 +1,74 @@
+services:
+  backend:
+    build: ./backend
+    init: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      DJANGO_DEBUG: "1"
+      DJANGO_DB_PATH: /data/db.sqlite3
+      DJANGO_LOCAL_ASSESSMENT_HISTORY: "1"
+    volumes:
+      - django-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    develop:
+      watch:
+        - action: sync
+          path: ./backend
+          target: /app
+          ignore:
+            - requirements.txt
+            - Dockerfile
+        - action: rebuild
+          path: ./backend/requirements.txt
+        - action: rebuild
+          path: ./backend/Dockerfile
+
+  market-refresh:
+    build: ./backend
+    init: true
+    command: ["python", "manage.py", "refresh_market_data", "--watch"]
+    restart: unless-stopped
+    environment:
+      DJANGO_MARKET_DATA_CACHE: /data/market-data.json
+    volumes:
+      - django-data:/data
+    develop:
+      watch:
+        - action: rebuild
+          path: ./backend
+
+  frontend:
+    build: ./frontend
+    init: true
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NUXT_BACKEND_URL: http://backend:8000
+      NUXT_PUBLIC_LOCAL_ASSESSMENT_HISTORY: "true"
+    depends_on:
+      backend:
+        condition: service_healthy
+    develop:
+      watch:
+        - action: sync
+          path: ./frontend
+          target: /app
+          ignore:
+            - package.json
+            - package-lock.json
+            - Dockerfile
+        - action: rebuild
+          path: ./frontend/package.json
+        - action: rebuild
+          path: ./frontend/package-lock.json
+        - action: rebuild
+          path: ./frontend/Dockerfile
+
+volumes:
+  django-data:
