@@ -1,0 +1,11 @@
+Not all of the sleeves in the universe being taken into account
+Dont put your eggs into one basket, diversify the portfolio, for instance split 75% stocks into multiple stocks.
+Regardless of your risk profile, everyone gets the same currently (growth and conservative got VT)
+
+#Optional
+LLM inputs dicate output
+
+#
+APM
+New Relic
+Sentry

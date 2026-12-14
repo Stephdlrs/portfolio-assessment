@@ -8,6 +8,7 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 backend/market-data.json
+backend/market-data.risk.npz
 backend/market-data.scheduled-attempts
 node_modules/
 .nuxt/

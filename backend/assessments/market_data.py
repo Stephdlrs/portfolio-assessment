@@ -104,6 +104,8 @@ def refresh_market_data(tickers, session_date):
     if not prices:
         return 0
 
+    from .risk import write_risk_snapshot
+
     path = settings.MARKET_DATA_CACHE
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temporary:
@@ -114,4 +116,6 @@ def refresh_market_data(tickers, session_date):
             temporary_path.replace(path)
         finally:
             temporary_path.unlink(missing_ok=True)
+    if len(prices) == len(tickers):
+        write_risk_snapshot(history["Adj Close"][sorted(prices)], path.with_suffix(".risk.npz"))
     return len(prices)

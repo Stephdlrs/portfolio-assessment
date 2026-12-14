@@ -1,11 +1,12 @@
-from datetime import date
+from collections import defaultdict
 from decimal import Decimal
 
-from .market_data import load_bond_comparison, load_market_data, load_universe
+from .market_data import load_market_data, load_universe
+from .optimisation import optimise
+from .risk import load_risk
+from .sleeves import INACTIVE, PREFERENCES, bond_groups, decisions
 
-
-ALLOCATION_VERSION = "1.3"
-CORE_BOND_BENCHMARK = "Bloomberg U.S. Aggregate Bond Index"
+ALLOCATION_VERSION = "3.4"
 TARGETS = {
     "Conservative": (20, 65, 15),
     "Moderately conservative": (35, 55, 10),
@@ -14,33 +15,52 @@ TARGETS = {
     "Aggressive": (90, 10, 0),
 }
 
-ROLE_REASONS = {
-    "global_equity": "Spreads the stock portion across companies in the U.S. and overseas.",
-    "us_equity": "Provides the U.S. portion of your stock exposure.",
-    "international_equity": "Provides the portion of your stock exposure outside the U.S.",
-    "core_bonds": "Spreads the bond portion across a broad mix of U.S. bonds.",
-    "sukuk": "Provides exposure to sukuk, which fill the fixed income role under your Sharia preference.",
-    "cash_like": "Holds very short-term U.S. Treasury bills for the cash-like portion. Its price can still move.",
+def fee_priority(profile):
+    """Scale the equity target between the lowest and highest policy allocations."""
+    equities = [mix[0] for mix in TARGETS.values()]
+    return (TARGETS[profile][0] - min(equities)) / (max(equities) - min(equities))
+
+
+# FTSE Global All Cap benchmark, 31 August 2026, expressed in equity basis points.
+REGIONS = {"us": 6191, "developed": 2809, "emerging": 1000}
+ROLES = {
+    "us": "US stocks", "developed": "Developed markets outside the US",
+    "emerging": "Emerging markets", "international": "Stocks outside the US",
+    "global": "Global stocks", "aggregate_bonds": "Broad bonds",
+    "treasuries": "US government bonds", "inflation_linked": "Inflation-linked bonds",
+    "corporate_bonds": "Corporate bonds", "sukuk": "Sharia-compliant fixed income",
+    "cash": "Short-term or floating-rate Treasuries",
 }
+OUTSIDE_MANDATE = INACTIVE
 
 
 def portfolio_role(fund):
     sleeve, category = fund["sleeve"], fund["category"]
+    if sleeve in OUTSIDE_MANDATE:
+        return None
     if sleeve == "global_equity":
-        if category == "Global Large-Stock Blend" and fund["region"] == "global":
-            return "global_equity"
-        if fund["region"] == "global_ex_us" and category in {"Foreign Large Blend", "Foreign Large Growth"}:
-            return "international_equity"
-    if sleeve == "us_equity" and (category == "Large Blend" or fund["sharia_compliant"]):
-        return "us_equity"
-    if sleeve == "aggregate_bonds" and category == "Intermediate Core Bond":
-        return "core_bonds"
-    if sleeve == "sukuk":
-        return "sukuk"
+        if category == "Global Large-Stock Blend":
+            return "global"
+        if fund["region"] == "global_ex_us":
+            return "international"
+    if sleeve == "us_equity":
+        return "us"
+    if sleeve == "intl_developed_equity" and fund["region"] == "developed_ex_us":
+        return "developed"
+    if sleeve == "em_equity" and category == "Diversified Emerging Mkts":
+        return "emerging"
+    if sleeve == "aggregate_bonds" and category in {"Intermediate Core Bond", "Intermediate Core-Plus Bond", "Global Bond-USD Hedged"}:
+        return sleeve
+    if sleeve == "treasuries" and category in {"Short Government", "Intermediate Government", "Long Government"}:
+        return sleeve
+    if sleeve == "corporate_bonds" and category in {"Corporate Bond", "Short-Term Bond", "Long-Term Bond"}:
+        return sleeve
+    if sleeve in {"sukuk", "inflation_linked"}:
+        return sleeve
     if sleeve == "cash" and category == "Ultrashort Bond":
         name = fund["name"].lower()
-        if ("treasury" in name or "t-bill" in name) and "3 month" in name:
-            return "cash_like"
+        if "treasury" in name or "t-bill" in name:
+            return sleeve
     return None
 
 
@@ -52,145 +72,154 @@ def eligible(instrument, exclusions):
     )
 
 
-def expense_order(instrument):
-    fee = instrument["expense_ratio_pct"]
-    return (float("inf") if fee is None else fee, instrument["ticker"])
+def equity_groups(pool, equity, preference=None):
+    if preference in {"us_only", "us_stocks"}:
+        return [(equity * 100, pool["us"])]
+    if preference == "ex_us_stocks":
+        if not (pool["developed"] and pool["emerging"]):
+            return [(equity * 100, pool["international"])]
+        emerging = round(equity * 100 * REGIONS["emerging"] / (REGIONS["developed"] + REGIONS["emerging"]))
+        return [(equity * 100 - emerging, pool["developed"]), (emerging, pool["emerging"])]
+    if preference == "developed_stocks":
+        us = round(equity * 100 * REGIONS["us"] / (REGIONS["us"] + REGIONS["developed"]))
+        return [(us, pool["us"]), (equity * 100 - us, pool["developed"])]
+
+    # Exact regional coverage first, combined ex-US coverage second, global fund last.
+    us = (equity * REGIONS["us"] + 50) // 100
+    emerging = equity * REGIONS["emerging"] // 100
+    foreign = equity * 100 - us
+    if pool["us"] and pool["developed"] and pool["emerging"]:
+        return [(us, pool["us"]), (foreign - emerging, pool["developed"]), (emerging, pool["emerging"])]
+    if pool["us"] and pool["international"]:
+        return [(us, pool["us"]), (foreign, pool["international"])]
+    if pool["global"]:
+        return [(equity * 100, pool["global"])]
+    return [(us, pool["us"]), (foreign, pool["international"])]
 
 
-def select_core_bond(candidates):
-    if not candidates:
-        return None, []
-
-    comparison = load_bond_comparison()
-    funds = {fund["ticker"]: fund for fund in candidates}
-    benchmarks = {ticker: comparison.get(ticker, {}).get("benchmark") for ticker in funds}
-    exact_matches = [ticker for ticker, benchmark in benchmarks.items() if benchmark == CORE_BOND_BENCHMARK]
-    contenders = exact_matches or list(funds)
-    lowest_fee = min(expense_order(funds[ticker])[0] for ticker in contenders)
-    fee_ties = [ticker for ticker in contenders if expense_order(funds[ticker])[0] == lowest_fee]
-
-    def comparable_data(metric, tickers):
-        rows = {ticker: comparison.get(ticker, {}).get(metric) for ticker in tickers}
-        dates = {row["as_of"] for row in rows.values() if row}
-        return rows if all(rows.values()) and len(dates) == 1 else {}
-
-    def spread_reason(rows, winner, alternative):
-        winner_spread = rows[winner]["bps"]
-        other_spread = rows[alternative]["bps"]
-        observed = date.fromisoformat(rows[winner]["as_of"]).strftime("%d %b %Y")
-        return (f"{winner} also had a narrower 30-day median bid–ask spread on {observed} "
-                f"({winner_spread} vs {other_spread} basis points).")
-
-    tracking = comparable_data("tracking", fee_ties)
-    tracking_gaps = {
-        ticker: abs(round((row["nav_return_pct"] - row["benchmark_return_pct"]) * 100))
-        for ticker, row in tracking.items()
-    }
-    finalists = fee_ties
-    if tracking_gaps:
-        smallest_gap = min(tracking_gaps.values())
-        finalists = [ticker for ticker in finalists if tracking_gaps[ticker] == smallest_gap]
-
-    spreads = comparable_data("spread", finalists)
-    winner = min(finalists, key=lambda ticker: (spreads[ticker]["bps"] if spreads else 0, ticker))
-    fund = funds[winner]
-    reasons = []
-    if fund["expense_ratio_pct"] is None:
-        return fund, reasons
-
-    for ticker, alternative in sorted(funds.items()):
-        if ticker == winner or alternative["expense_ratio_pct"] != fund["expense_ratio_pct"]:
-            continue
-        if ticker not in contenders:
-            benchmark = benchmarks[ticker] or "an unverified benchmark"
-            reasons.append(f"{winner} tracks the target {CORE_BOND_BENCHMARK}. {ticker} uses {benchmark}.")
-        elif ticker not in finalists:
-            ended = date.fromisoformat(tracking[winner]["as_of"]).strftime("%d %b %Y")
-            reason = (
-                f"{winner} tracked its benchmark more closely than {ticker} over three years to "
-                f"{ended} ({tracking_gaps[winner]} vs {tracking_gaps[ticker]} basis points from the index per year, "
-                "using rounded issuer returns)."
-            )
-            pair_spreads = comparable_data("spread", (winner, ticker))
-            if pair_spreads and pair_spreads[winner]["bps"] < pair_spreads[ticker]["bps"]:
-                reason += f" {spread_reason(pair_spreads, winner, ticker)}"
-            reasons.append(reason)
-        elif spreads and spreads[winner]["bps"] < spreads[ticker]["bps"]:
-            reasons.append(f"{winner} and {ticker} tied on earlier criteria. {spread_reason(spreads, winner, ticker)}")
-        else:
-            reasons.append(f"The available comparisons left {winner} and {ticker} tied. Ticker order decided the pick.")
-    return fund, reasons
-
-
-def recommend_portfolio(profile, answers):
+def recommend_portfolio(profile, answers, *, risk_loader=None):
     catalog_date, catalog = load_universe()
     exclusions = answers["exclusions"]
     result = {
-        "allocationVersion": ALLOCATION_VERSION,
-        "catalogDate": catalog_date,
-        "baseCurrency": answers["baseCurrency"],
-        "sleeves": [],
-        "unallocatedWeight": 100,
-        "unavailableReason": None,
+        "allocationVersion": ALLOCATION_VERSION, "catalogDate": catalog_date,
+        "baseCurrency": answers["baseCurrency"], "sleeves": [],
+        "unallocatedWeight": 100, "unavailableReason": None,
     }
     if answers["maximumAcceptableLoss"] == "zero":
         result["unavailableReason"] = "The ETFs in this catalog can lose value. An ETF allocation couldn’t meet your stated loss limit."
         return result
 
-    market_data = load_market_data()
+    if not any(eligible(f, exclusions) for f in catalog.values()):
+        result["unavailableReason"] = (
+            "No fund in this catalogue has both the ESG and Sharia-compliant flags. "
+            "We kept both requirements in place." if {"sharia_only", "esg"}.issubset(exclusions)
+            else "No fund in this catalogue matches all your selections."
+        )
+        return result
 
-    candidates_by_role = {role: [] for role in ROLE_REASONS}
+    preference = answers.get("marketPreference")
+    treasuries = answers.get("bondPreference") == "treasuries"
+    changes = [options[answers[field]] for field, options in PREFERENCES.items() if answers.get(field)]
+    if changes:
+        result["notePreference"] = ". ".join(changes) + "."
+
+    market = load_market_data()
+    pool = defaultdict(list)
     for fund in catalog.values():
+        if preference == "us_only" and fund["region"] != "us":
+            continue
         role = portfolio_role(fund)
         if role and eligible(fund, exclusions):
-            candidates_by_role[role].append(fund)
-
-    def select(role, weight):
-        candidates = candidates_by_role[role]
-        reasons = []
-        if role == "core_bonds":
-            fund, reasons = select_core_bond(candidates)
-        else:
-            fund = min(candidates, key=expense_order, default=None)
-        if fund is None:
-            return []
-        return [{
-            "ticker": fund["ticker"],
-            "name": fund["name"],
-            "weight": weight,
-            "currency": fund["currency"],
-            "expenseRatio": fund["expense_ratio_pct"],
-            "reason": ROLE_REASONS[role],
-            "market": market_data.get(fund["ticker"]),
-            **({"selectionReasons": reasons} if reasons else {}),
-        }]
-
+            pool[role].append(fund)
     equity, bonds, cash = TARGETS[profile]
-    equity_holdings = select("global_equity", equity)
-    if not equity_holdings:
-        # Preserve U.S. and international coverage when no global fund qualifies.
-        us_equity = equity * 60 // 100
-        equity_holdings = select("us_equity", us_equity) + select("international_equity", equity - us_equity)
+    bond_budgets = ([(bonds * 100, pool["treasuries"])] if treasuries
+                    else bond_groups(pool, bonds, exclusions))
+    debt = [fund for _, funds in bond_budgets for fund in funds]
+    bills = pool["cash"] if cash else []
+    stocks = equity_groups(pool, equity, preference)
+    groups = [*stocks, *bond_budgets]
+    if cash and bills:
+        groups.append((cash * 100, bills))
+
+    snapshot = (risk_loader or load_risk)()
+    weights = {}
+    if snapshot and all(funds for _, funds in groups):
+        measured = set(snapshot.tickers)
+        candidates = []
+        for target, funds in groups:
+            pairs = sorted((f["ticker"], f["expense_ratio_pct"]) for f in funds
+                           if f["ticker"] in measured and f["expense_ratio_pct"] is not None)
+            candidates.append((target, tuple(pairs)))
+        if all(pairs for _, pairs in candidates):
+            try:
+                weights, risk = optimise(snapshot, candidates, fee_priority(profile))
+            except (ValueError, KeyError, ArithmeticError):
+                result["unavailableReason"] = "We couldn’t verify the portfolio risk calculation."
+                return result
+            considered = [(target, [catalog[t] for t, _ in pairs]) for target, pairs in candidates]
+            result["risk"] = risk.copy()
+            swap_reasons = result["risk"].pop("comparisons")
+
+    if changes and any(not funds for _, funds in groups):
+        result["unavailableReason"] = (
+            "Your note and exclusions leave no eligible funds for part of your allocation. "
+            "We kept your restrictions in place."
+        )
+        return result
+    if not weights:
+        result["unavailableReason"] = (
+            "No complete mix matches all your preferences." if any(not funds for _, funds in groups)
+            else "Aligned market history is unavailable. We couldn’t estimate the risk of the mix."
+        )
+        return result
+
+    result["coverage"] = {
+        "equityRegions": len(stocks),
+        "funds": len(catalog), "sleeves": len({f["sleeve"] for f in catalog.values()}),
+        "candidateTickers": [t for _, pairs in candidates for t, _ in pairs],
+        "available": {role: len(funds) for role, funds in pool.items() if funds},
+        "decisions": decisions(catalog, exclusions, considered, weights, cash),
+        "bondGroups": len(bond_budgets),
+        "requiredGroups": len(groups),
+    }
+
+    by_ticker = dict(zip(snapshot.tickers, snapshot.annual_means))
+
+    initial = Decimal(answers["initialInvestment"])
+
+    def sleeve(key, label, target, funds):
+        holdings = []
+        for fund in funds:
+            ticker = fund["ticker"]
+            if ticker not in weights:
+                continue
+            role = portfolio_role(fund)
+            holding = {
+                "ticker": ticker, "name": fund["name"], "weight": weights[ticker] / 100,
+                "amount": str(initial * weights[ticker] / 10000),
+                "currency": fund["currency"], "expenseRatio": fund["expense_ratio_pct"],
+                "historicalMean": round(float(by_ticker[ticker]) * 100, 4),
+                "role": ROLES[role], "market": market.get(ticker),
+                "reason": swap_reasons[ticker][0], "selectionSummary": swap_reasons[ticker][1],
+            }
+            if role == "us":
+                holding["strategy"] = fund["category"]
+            holdings.append(holding)
+        allocated = sum(weights.get(f["ticker"], 0) for f in funds)
+        return {"key": key, "label": label, "targetWeight": target, "holdings": holdings,
+                "unallocatedWeight": (target * 100 - allocated) / 100}
 
     result["sleeves"] = [
-        {"key": "equity", "label": "Stocks", "targetWeight": equity, "holdings": equity_holdings},
-        {"key": "fixed_income", "label": "Fixed income", "targetWeight": bonds,
-         "holdings": select("sukuk" if "sharia_only" in exclusions else "core_bonds", bonds)},
-        {"key": "cash_like", "label": "Cash-like", "targetWeight": cash,
-         "holdings": select("cash_like", cash) if cash else []},
+        sleeve("equity", "Stocks", equity, [f for _, funds in stocks for f in funds]),
+        sleeve("fixed_income", "Fixed income", bonds, debt),
+        sleeve("cash_like", "Cash-like", cash, bills),
     ]
-    for sleeve in result["sleeves"]:
-        remainder = sleeve["targetWeight"] - sum(fund["weight"] for fund in sleeve["holdings"])
-        if sleeve["key"] == "cash_like" and remainder:
-            sleeve["label"] = "Cash"
-            sleeve["cashHeld"] = {
-                "weight": remainder,
-                "amount": str(Decimal(answers["initialInvestment"]) * remainder / 100),
-                "reason": "No cash-like ETF in the catalog matches your selections. Keeping this portion in cash preserves your target allocation.",
-            }
-            remainder = 0
-        sleeve["unallocatedWeight"] = remainder
-    result["unallocatedWeight"] = sum(sleeve["unallocatedWeight"] for sleeve in result["sleeves"])
+    if cash and not bills:
+        result["sleeves"][2].update(label="Cash", unallocatedWeight=0, cashHeld={
+            "weight": cash, "amount": str(initial * cash / 100),
+            "reason": "No eligible cash-like ETF matches your selections. This portion stays in your base currency.",
+        })
+    result["unallocatedWeight"] = round(sum(s["unallocatedWeight"] for s in result["sleeves"]), 2)
     if result["unallocatedWeight"] == 100:
         result["unavailableReason"] = "No ETFs in the catalog match all your selected preferences for this allocation."
     return result

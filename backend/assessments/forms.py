@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from django import forms
 
+from .sleeves import PREFERENCES
 from .scoring import CAPACITY_QUESTIONS, TOLERANCE_QUESTIONS
 
 
@@ -24,8 +25,19 @@ class IntakeForm(forms.Form):
 
     def __init__(self, answers):
         super().__init__(data=answers)
+        for field, options in PREFERENCES.items():
+            self.fields[field] = forms.ChoiceField(required=False, choices=choices(options))
         for question in (*CAPACITY_QUESTIONS, *TOLERANCE_QUESTIONS):
             self.fields[question.key] = forms.ChoiceField(choices=choices(question.points))
+
+    def clean(self):
+        data = super().clean()
+        for field in PREFERENCES:
+            if not data.get(field):
+                data.pop(field, None)  # Keep earlier saved submissions idempotent.
+            elif not data.get("additionalCircumstances", "").strip():
+                self.add_error("additionalCircumstances", "A note is required for a note preference.")
+        return data
 
     def clean_birthYear(self):
         birth_year = int(self.cleaned_data["birthYear"])

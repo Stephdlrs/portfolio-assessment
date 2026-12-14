@@ -16,7 +16,7 @@ const stepHeading = ref<HTMLHeadingElement>()
 const submitError = ref('')
 const serverErrors = ref<Record<string, string>>({})
 
-type NoteSuggestion = { field: string, proposedValue: string, evidence: string }
+type NoteSuggestion = { field: string, proposedValue: string, evidence: string, description?: string }
 
 const { data: noteReview } = await useFetch<{ enabled: boolean }>('/api/assessments/note-review', {
   timeout: 2000,
@@ -38,13 +38,13 @@ const reviewItems = computed(() => suggestions.value.map(suggestion => {
   const options = question && 'options' in question ? question.options : []
   return {
     ...suggestion,
-    label: question?.label ?? suggestion.field,
+    label: suggestion.description ? (suggestion.field === 'bondPreference' ? 'Bond selection' : 'Investment markets') : question?.label ?? suggestion.field,
     current: options.find(option => option.value === answers.value[suggestion.field])?.label,
     proposed: options.find(option => option.value === suggestion.proposedValue)?.label,
   }
 }))
 const submitLabel = computed(() => {
-  if (busy.value) return 'Saving assessment…'
+  if (submitting.value) return 'Saving assessment…'
   if (!isLastStep.value) return 'Continue to ' + intakeSteps[stepIndex.value + 1]?.shortTitle.toLowerCase()
   if (reviewState.value === 'checking') return 'Checking your note…'
   if (reviewState.value === 'confirm') {
@@ -79,6 +79,9 @@ function updateAnswer(key: string, value: Answer) {
   reviewState.value = 'idle'
   suggestions.value = []
   selectedChanges.value = []
+  // Edits invalidate earlier confirmations. Apply confirmed fields together below.
+  delete answers.value.marketPreference
+  delete answers.value.bondPreference
   answers.value[key] = value
   delete serverErrors.value[key]
   submitError.value = ''
@@ -130,8 +133,9 @@ async function continueToNextStep() {
   if (reviewState.value === 'confirm') {
     const confirmed = suggestions.value.filter(suggestion => selectedChanges.value.includes(suggestion.field))
     for (const suggestion of confirmed) {
-      updateAnswer(suggestion.field, suggestion.proposedValue)
+      answers.value[suggestion.field] = suggestion.proposedValue
     }
+    if (confirmed.length) submissionId.value = undefined
   }
   reviewState.value = 'done'
   submitting.value = true
@@ -227,8 +231,12 @@ async function continueToNextStep() {
       </fieldset>
 
       <div v-if="isLastStep && canReview && reviewState === 'idle'" class="mx-4 mb-5 rounded-xl bg-primary-soft/65 px-4 py-3 text-sm leading-relaxed text-primary-hover sm:mx-8">
-        When you continue, Google Gemini checks your note against your risk answers. You choose whether to apply any suggested changes. Use fictional details for this demo.
+        Gemini checks your answers and looks for market or bond preferences. You choose what to apply. Use fictional details for this demo.
       </div>
+
+      <p v-if="isLastStep && hasNote && !canReview" class="mx-4 mb-5 text-sm text-muted sm:mx-8">
+        Note review is off. Your note will be saved without changing your portfolio.
+      </p>
 
       <section v-if="isLastStep && reviewState === 'checking'" role="status" class="mx-4 mb-5 flex items-center gap-3 rounded-xl border border-line bg-primary-soft/65 px-4 py-4 sm:mx-8">
         <span aria-hidden="true" class="size-5 shrink-0 rounded-full border-2 border-primary/25 border-t-primary motion-safe:animate-spin"></span>
@@ -247,7 +255,11 @@ async function continueToNextStep() {
           <div v-for="item in reviewItems" :key="item.field" class="space-y-3 px-4 py-4 sm:px-5">
             <p class="text-sm font-semibold">{{ item.label }}</p>
             <blockquote class="border-s-2 border-line ps-3 text-sm leading-relaxed break-words text-muted">“{{ item.evidence }}”</blockquote>
-            <dl class="grid gap-2 text-sm sm:grid-cols-2">
+            <div v-if="item.description" class="rounded-lg bg-primary-soft p-3 text-sm text-primary-hover">
+              <p class="font-semibold">{{ item.description }}</p>
+              <p class="mt-1">This may reduce diversification.</p>
+            </div>
+            <dl v-else class="grid gap-2 text-sm sm:grid-cols-2">
               <div class="rounded-lg bg-background p-3">
                 <dt class="text-xs text-muted">Current answer</dt>
                 <dd class="mt-1 font-medium">{{ item.current }}</dd>

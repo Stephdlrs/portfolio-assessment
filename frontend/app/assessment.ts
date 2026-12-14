@@ -35,6 +35,11 @@ export type RiskScore = {
 
 export type PortfolioHolding = {
   ticker: string
+  amount?: string
+  selectionSummary?: string
+  strategy?: string
+  historicalMean?: number
+  role?: string
   name: string
   weight: number
   currency: string
@@ -63,6 +68,43 @@ export type PortfolioSleeve = {
 
 export type SavedPortfolio = {
   allocationVersion: string
+  notePreference?: string
+  fallback?: string
+  coverage?: {
+    funds: number
+    sleeves: number
+    equityRegions: number
+    bondGroups?: number
+    requiredGroups?: number
+    decisions?: Array<{
+      key: string
+      label: string
+      policy: string
+      total: number
+      candidates: number
+      selected: number
+      reason: string
+    }>
+  }
+  risk?: {
+    objective: 'volatility' | 'tracking' | 'historical_return' | 'diversified'
+    return?: number
+    bestReturn?: number
+    onePerRoleReturn?: number | null
+    weightedVolatility?: number
+    limit?: number
+    volatility: number
+    minimum?: number
+    achieved?: number
+    allowance: number
+    candidates: number
+    observations: number
+    fee: number
+    start: string
+    end: string
+    source: 'bundled' | 'refresh'
+    benchmark?: Record<string, number>
+  }
   baseCurrency: string
   sleeves: PortfolioSleeve[]
   unallocatedWeight: number
